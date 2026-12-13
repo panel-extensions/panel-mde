@@ -9,7 +9,8 @@ repo_name = "panel-extensions/panel-mde"
 edit_uri = "edit/main/docs/"
 nav = [
   {"Home" = "index.md"},
-  {"MarkdownEditor" = "reference/panel-mde.md"}
+  {"MarkdownEditor" = "reference/panel-mde.md"},
+  {"Releases" = "releases.md"}
 ]
 
 # Theme configuration

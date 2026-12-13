@@ -164,6 +164,159 @@ message, so raising the cap above the server's `--websocket-max-message-size`
 Rejections and exceptions are reported in place, on the marker, and an
 exception in the handler is also logged by the server.
 
+## Themes
+
+`theme` is `'auto'` by default, which follows the surrounding design:
+
+- Inside panel-material-ui components (a `Page`, `Container`, `Paper`, `Card`
+  and so on) the editor reads the MUI CSS variables those components define:
+  `--mui-palette-text-primary`, `--mui-palette-background-paper`,
+  `--mui-palette-divider`, `--mui-palette-primary-main` and
+  `--mui-shape-borderRadius`, and the font panel-material-ui publishes as
+  `--bokeh-base-font`. Toggling the app between light and dark restyles the
+  editor with it.
+- Elsewhere it falls back to Panel's design variables
+  (`--panel-on-surface-color`, `--panel-surface-color`, `--panel-border-color`,
+  `--panel-primary-color`).
+
+The editor, toolbar, status bar, dropdowns, gutter, cursor, selection and the
+markdown syntax colors are all derived from those few values, so a dark design
+gives a dark editor without a second stylesheet. When the resolved text color is
+light the editor also switches `color-scheme` to `dark`, which makes native
+scrollbars dark too.
+
+![The full, compact and lazy editors in panel-material-ui's light theme](../assets/images/editor-light.png)
+
+![The same editors in panel-material-ui's dark theme](../assets/images/editor-dark.png)
+
+`theme='light'` and `theme='dark'` pin a built-in palette instead. `'light'`
+keeps the primary color from the design; `'dark'` takes it only from
+panel-material-ui and otherwise uses its own lighter blue, since Panel's default
+primary is too dark on the dark background:
+
+```python
+MarkdownEditor(value="# Always dark", theme="dark")
+```
+
+To restyle the editor, override its tokens in a stylesheet rather than
+EasyMDE's rules:
+
+```python
+MarkdownEditor(stylesheets=[":host { --pnmde-radius: 12px; --pnmde-editor-font: Georgia, serif; }"])
+```
+
+| Token | Used for |
+| --- | --- |
+| `--pnmde-on-surface` | Text, cursor and toolbar icons |
+| `--pnmde-surface` | Editor, toolbar and preview background |
+| `--pnmde-border` | Borders, separators and the splitter |
+| `--pnmde-primary` | Selection, focus ring and active toolbar buttons |
+| `--pnmde-radius` | Corner radius |
+| `--pnmde-editor-font` | The editing font (monospace, the body font in compact mode) |
+| `--pnmde-font-size` | The editing font size |
+
+## Compact mode
+
+`compact=True` is meant for short inputs such as comments and chat messages:
+
+```python
+comment = MarkdownEditor(compact=True, placeholder="Add a comment...", min_rows=1, max_rows=6)
+```
+
+A compact editor has no toolbar unless `toolbar` is an explicit list of actions
+(`toolbar=['bold', 'italic', 'link']` gives a minimal one), never shows the
+preview pane, uses the body font, and grows with its content: it starts at
+`min_rows` lines and scrolls once it reaches `max_rows` (`None` lets it grow
+without limit). The status bar stays off unless `status_bar=True`.
+
+## Key bindings
+
+`shortcuts` maps keys to names. A bound key no longer does what it does by
+default; instead the editor commits `value` and calls every callback registered
+for that name with `on_key`:
+
+```python
+editor = MarkdownEditor(
+    compact=True,
+    shortcuts={"Mod-Enter": "submit", "Escape": "exit", "Shift-Enter": "run"},
+)
+
+@editor.on_key("submit")  # also usable as editor.on_key("submit", callback)
+def submit(event):
+    ...
+```
+
+Keys use CodeMirror's names: modifiers `Shift-`, `Ctrl-`, `Alt-` and `Cmd-`, and
+keys such as `Enter`, `Esc`, `Tab`, `Up` or a single character. `Mod-` means
+Cmd on macOS and Ctrl elsewhere, and the DOM names `Escape` and `ArrowUp` etc.
+are accepted too. Keys you do not bind keep their default, so Enter still inserts
+a newline (and continues a list) unless you bind it.
+
+Callbacks receive a `KeyEvent` with the bound `name`, the `key` as declared, the
+`value` at the time of the key press and the caret's `line` and `ch`. They may be
+coroutine functions. `value` is already committed when they run, even with
+`on_keyup=False`.
+
+`shortcuts` can be changed at any time; the bindings are swapped without
+recreating the editor.
+
+### The `/` block menu
+
+With `slash_menu=True`, typing `/` at the start of an empty line calls the
+callbacks registered with `on_slash`. The `/` is inserted as usual, and the
+`SlashEvent` carries the caret's `line` and `ch` (just after the `/`) and its
+`left`, `top` and `bottom` in pixels relative to the editor component, so a
+menu can be placed right below it:
+
+```python
+editor = MarkdownEditor(slash_menu=True)
+
+@editor.on_slash
+def open_menu(event):
+    menu.styles = {"position": "absolute", "left": f"{event.left}px", "top": f"{event.bottom}px"}
+    menu.visible = True
+```
+
+### Focus
+
+`focus()` and `blur()` move keyboard focus from Python, and the read-only
+`focused` parameter reports whether the editor has it, e.g. to show the
+toolbar of the cell being edited:
+
+```python
+editor.focus()
+editor.param.watch(lambda event: print("editing" if event.new else "done"), "focused")
+```
+
+## Many editors on one page
+
+A report with dozens of text cells means dozens of CodeMirror instances. Each
+one is cheap but measures its layout, builds a few hundred DOM nodes and
+registers its event handlers on creation. With `lazy=True` the editor instead
+shows its markdown source as plain text in the same box, font and spacing, and
+only creates CodeMirror when it is first clicked (placing the caret where the
+click landed), tabbed into or focused with `focus()`. The text does not move
+when that happens; the toolbar and status bar, if any, appear at that point.
+Once created the editor stays.
+
+Measured with `scripts/bench_mount.py` on a page of 30 editors holding seven
+lines of markdown each (headless Chromium on an M-series Mac, median of 7
+loads; the times include loading the page itself):
+
+| Configuration | Ready (ms) | JS heap (MB) | DOM nodes |
+| --- | ---: | ---: | ---: |
+| No editors | 67 | 8.1 | 132 |
+| 30 editors | 231 | 11.7 | 5,668 |
+| 30 compact editors | 207 | 11.6 | 4,168 |
+| 30 lazy editors | 131 | 9.8 | 978 |
+| 30 lazy compact editors | 136 | 9.8 | 978 |
+
+So each eager editor costs about 5.5ms, 0.12MB of heap and 185 DOM nodes, and a
+lazy one about 2ms, 0.06MB and 28 nodes, most of which is the Bokeh model and
+Panel's component wrapper that every widget has. The 360KB bundle is loaded
+once per page either way. Activating a lazy editor costs the same as creating an
+eager one, but only for the editor being used.
+
 ## Assets
 
 Everything the editor needs, including the toolbar icons, ships inside the
@@ -194,3 +347,7 @@ inside a dialog or an initially collapsed card.
         members: false
 
 ::: panel_mde.UploadedFile
+
+::: panel_mde.KeyEvent
+
+::: panel_mde.SlashEvent

@@ -18,6 +18,10 @@ A rich text editor for [Panel](https://panel.holoviz.org) whose value **is** mar
 - **Live preview** - optional, rendered by Panel's own markdown-it pane so it matches every other markdown surface in your app, with a draggable divider
 - **Self-contained** - the script, stylesheet and icons ship with the package, so nothing is fetched from a third-party CDN at runtime
 - **Works in shadow roots and dialogs** - inline SVG icons need no `@font-face`, and the editor re-measures itself when it is attached after render
+- **Light and dark themes** - follows panel-material-ui's palette, font and corner radius, or Panel's design otherwise, or a forced `theme="light"`/`"dark"`
+- **Compact mode** - a toolbar-free input for comments that grows with its content between `min_rows` and `max_rows`
+- **Key hooks** - bind keys such as `Mod-Enter` or `Escape` to Python callbacks, catch `/` on an empty line for a block menu, and `focus()`/`blur()` from Python
+- **Lazy mounting** - `lazy=True` shows the text until first use, so a page with dozens of editors loads in about half the time
 
 ## Installation
 
@@ -164,6 +168,53 @@ MarkdownEditor(value="# Title", preview=True, preview_location="bottom", height=
 
 The editor and the preview split the space evenly, and the divider between them can be dragged to give either side more room (double-click resets it). The preview renders through `pn.pane.Markdown`, so it uses markdown-it with your app's own extensions. EasyMDE's bundled marked.js preview is never used, because it renders subtly differently from every other markdown surface in a Panel app. Add `"preview"` to the toolbar to let the user toggle it, or restyle it by assigning your own pane to `preview_pane`.
 
+### Theming
+
+The default `theme="auto"` follows the surrounding design. Inside panel-material-ui components the editor uses the MUI palette (text, paper background, divider, primary color), the font and the corner radius, so it switches with the app's light/dark toggle; elsewhere it uses Panel's design variables. `theme="light"` and `theme="dark"` pin a built-in palette. `light` keeps the primary color from the design, while `dark` takes it only from panel-material-ui and otherwise uses its own lighter blue.
+
+```python
+import panel_material_ui as pmui
+from panel_mde import MarkdownEditor
+
+pmui.Page(main=[MarkdownEditor(value="# Notes")], dark_theme=True).servable()
+```
+
+Every color comes from a `--pnmde-*` CSS variable (`--pnmde-surface`, `--pnmde-on-surface`, `--pnmde-border`, `--pnmde-primary`, `--pnmde-radius`, `--pnmde-editor-font`), so a stylesheet can restyle the editor without overriding EasyMDE's rules.
+
+### Compact inputs
+
+`compact=True` turns the editor into a comment box: no toolbar (unless `toolbar` is an explicit list), no preview (and no status bar unless `status_bar=True`), the body font, and a height that grows with the content from `min_rows` to `max_rows` lines before it scrolls.
+
+```python
+comment = MarkdownEditor(compact=True, placeholder="Add a comment...", max_rows=6)
+```
+
+### Key bindings and the block menu
+
+`shortcuts` binds keys to names; pressing one commits `value` and calls the callbacks registered with `on_key` instead of the key's default action. `Mod` is Cmd on macOS and Ctrl elsewhere.
+
+```python
+comment = MarkdownEditor(
+    compact=True,
+    shortcuts={"Mod-Enter": "submit", "Escape": "exit", "Shift-Enter": "run"},
+    slash_menu=True,
+)
+
+comment.on_key("submit", lambda event: post(event.value))
+comment.on_key("exit", lambda event: comment.blur())
+comment.on_slash(lambda event: open_block_menu(event.left, event.bottom))
+```
+
+With `slash_menu=True`, typing `/` at the start of an empty line calls the `on_slash` callbacks with the caret's line, column and pixel position relative to the editor, so the app can open a menu right below it. `focus()` and `blur()` move keyboard focus from Python, and the read-only `focused` parameter tracks it.
+
+### Many editors on one page
+
+Each editor is a CodeMirror instance, which is cheap but not free. With `lazy=True` the editor shows its markdown source as plain text, in the same box and font, and only creates CodeMirror when it is clicked, tabbed into or focused from Python; the toolbar and status bar appear at that point. On a page with 30 editors this cuts the time the editors add to the page load from about 165ms to 65ms, their JS heap from 3.6MB to 1.7MB and their DOM nodes from about 5,500 to 850 (see `scripts/bench_mount.py` and the docs for the numbers).
+
+```python
+cells = [MarkdownEditor(value=text, lazy=True, compact=True) for text in report_texts]
+```
+
 ### Inside a dialog
 
 CodeMirror measures a detached element as zero-size, which is why some editors come up blank inside a dialog. `MarkdownEditor` re-measures on render, layout and resize, so it needs no help from the surrounding app:
@@ -196,6 +247,14 @@ card.servable()
 | `preview` | bool | `False` | Show the live preview |
 | `preview_location` | str | `"right"` | `"right"` or `"bottom"` |
 | `preview_pane` | Markdown | `None` | The pane rendering the preview, created on demand |
+| `theme` | str | `"auto"` | `"auto"` follows panel-material-ui or Panel's design; `"light"` or `"dark"` force a palette |
+| `compact` | bool | `False` | Compact input: no default toolbar, no preview, grows between `min_rows` and `max_rows` |
+| `min_rows` | int | `1` | Lines shown when empty in compact mode |
+| `max_rows` | int | `10` | Lines a compact editor grows to before scrolling; `None` for no limit |
+| `shortcuts` | dict | `{}` | Key bindings mapping keys (`"Mod-Enter"`) to names handled with `on_key` |
+| `slash_menu` | bool | `False` | Report a `/` typed at the start of an empty line to `on_slash` callbacks |
+| `focused` | bool | `False` | Read-only; whether the editor has keyboard focus |
+| `lazy` | bool | `False` | Show plain text until first use and create the editor then |
 | `autofocus` | bool | `False` | Focus the editor on initial render |
 | `disabled` | bool | `False` | Make the editor read-only |
 | `placeholder` | str | `""` | Text shown while the editor is empty |
@@ -206,6 +265,8 @@ card.servable()
 | `spellcheck` | bool | `True` | Use the browser's native spell checker |
 | `status_bar` | bool | `False` | Show the line, word and cursor counts |
 | `unordered_list_style` | str | `"-"` | Bullet marker: `"-"`, `"*"` or `"+"` |
+
+Methods: `on_key(name, callback)` and `on_slash(callback)` register callbacks receiving a `KeyEvent` (`name`, `key`, `value`, `line`, `ch`) or a `SlashEvent` (`line`, `ch`, `left`, `top`, `bottom`), sync or async; `focus()` and `blur()` move keyboard focus.
 
 ## Assets
 
