@@ -502,10 +502,12 @@ export function render({model, el, view}) {
       return
     }
     const before = lazy_view.getBoundingClientRect()
+    const scroll = {left: lazy_view.scrollLeft, top: lazy_view.scrollTop}
     activated = true
     create()
     const cm = editor.codemirror
     cm.refresh()
+    cm.scrollTo(scroll.left, scroll.top)
     if (point != null) {
       // The toolbar appears above the text, so the click point has to follow
       // the content by however far the editor's box moved.
@@ -526,7 +528,7 @@ export function render({model, el, view}) {
 
   function fire_key(spec, name) {
     if (model.disabled) {
-      return
+      return editor.codemirror.constructor.Pass
     }
     commit(true)
     const cursor = editor.codemirror.getCursor()
@@ -542,6 +544,10 @@ export function render({model, el, view}) {
     }
     if (shortcut_map != null) {
       cm.removeKeyMap(shortcut_map)
+    }
+    shortcut_map = null
+    if (model.disabled) {
+      return
     }
     shortcut_map = {}
     for (const [spec, name] of Object.entries(model.shortcuts || {})) {
@@ -704,6 +710,7 @@ export function render({model, el, view}) {
       return
     }
     editor.codemirror.setOption("readOnly", model.disabled)
+    bind_shortcuts()
   }
 
   // The editor takes `--pnmde-split` of the root and the preview takes the

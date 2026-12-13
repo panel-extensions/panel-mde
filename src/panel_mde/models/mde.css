@@ -62,6 +62,7 @@
   --pnmde-on-surface: #e6edf3;
   --pnmde-surface: #161b22;
   --pnmde-border: #3d444d;
+  --pnmde-primary: var(--mui-palette-primary-main, #4493f8);
 }
 
 /* The preview is a separate view with its own shadow root, whose `:host`
@@ -74,6 +75,7 @@
   --panel-background-color: var(--pnmde-surface);
   --panel-surface-color: var(--pnmde-surface);
   --panel-border-color: var(--pnmde-border);
+  --panel-primary-color: var(--pnmde-primary);
   --mui-palette-text-primary: var(--pnmde-on-surface);
   --mui-palette-background-paper: var(--pnmde-surface);
   --mui-palette-background-default: var(--pnmde-surface);

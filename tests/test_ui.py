@@ -1137,6 +1137,36 @@ class TestLazy:
         expect(page.locator(EDITOR)).to_be_visible()
         assert page.locator(EDITOR).evaluate('el => el.CodeMirror.getCursor().line') == 2
 
+    def test_click_on_a_scrolled_lazy_view_keeps_the_scroll_position(self, page):
+        value = "\n".join(f"line {i}" for i in range(40))
+        editor = MarkdownEditor(value=value, lazy=True, compact=True, max_rows=5, width=400)
+        serve_component(page, editor)
+
+        page.locator('.pnmde-lazy').evaluate('el => { el.scrollTop = el.scrollHeight }')
+        box = page.locator('.pnmde-lazy').bounding_box()
+        page.mouse.click(box['x'] + 20, box['y'] + box['height'] / 2)
+        expect(page.locator(EDITOR)).to_be_visible()
+        assert page.locator(EDITOR).evaluate('el => el.CodeMirror.getCursor().line') >= 30
+        assert page.locator(EDITOR).evaluate('el => el.CodeMirror.getScrollInfo().top') > 0
+
+    def test_shortcut_keeps_the_default_while_disabled(self, page):
+        editor = MarkdownEditor(value="a\nb\nc", shortcuts={"Up": "prev"}, disabled=True)
+        seen = []
+        editor.on_key("prev", seen.append)
+        serve_component(page, editor)
+
+        cm = click_editor(page)
+        cm.evaluate('el => el.CodeMirror.setCursor({line: 2, ch: 0})')
+        page.keyboard.press("ArrowUp")
+        assert cm.evaluate('el => el.CodeMirror.getCursor().line') == 1
+        assert seen == []
+
+        editor.disabled = False
+        cm.evaluate('el => el.CodeMirror.setCursor({line: 2, ch: 0})')
+        page.keyboard.press("ArrowUp")
+        wait_until(lambda: len(seen) == 1, page)
+        assert cm.evaluate('el => el.CodeMirror.getCursor().line') == 2
+
     def test_disabled_lazy_editor_does_not_activate(self, page):
         editor = MarkdownEditor(value="read only", lazy=True, disabled=True)
         serve_component(page, editor)
