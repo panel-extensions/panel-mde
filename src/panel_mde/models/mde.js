@@ -314,12 +314,16 @@ export function render({model, el, view}) {
   lazy_text.className = "pnmde-lazy-text"
   lazy_view.append(lazy_text)
   lazy_view.addEventListener("mousedown", (event) => {
-    if (event.button === 0) {
+    if (event.button === 0 && !model.disabled) {
       event.preventDefault()
       activate({left: event.clientX, top: event.clientY})
     }
   })
-  lazy_view.addEventListener("focus", () => activate(null))
+  lazy_view.addEventListener("focus", () => {
+    if (!model.disabled) {
+      activate(null)
+    }
+  })
 
   // The editor needs an intrinsic height unless the layout gives it one,
   // otherwise CodeMirror collapses; when Panel does size the component, let
@@ -486,6 +490,8 @@ export function render({model, el, view}) {
     lazy_text.dataset.placeholder = model.placeholder
     lazy_view.setAttribute("aria-label", model.placeholder || "Markdown editor")
     lazy_view.classList.toggle("pnmde-lazy-empty", !model.value)
+    lazy_view.setAttribute("aria-readonly", `${model.disabled}`)
+    lazy_view.tabIndex = model.disabled ? -1 : 0
   }
 
   // Create the editor in place of the lazy view, put the caret where the
@@ -495,12 +501,19 @@ export function render({model, el, view}) {
     if (editor != null) {
       return
     }
+    const before = lazy_view.getBoundingClientRect()
     activated = true
     create()
     const cm = editor.codemirror
     cm.refresh()
     if (point != null) {
-      cm.setCursor(cm.coordsChar(point, "window"))
+      // The toolbar appears above the text, so the click point has to follow
+      // the content by however far the editor's box moved.
+      const after = cm.getWrapperElement().getBoundingClientRect()
+      cm.setCursor(cm.coordsChar({
+        left: point.left + after.left - before.left,
+        top: point.top + after.top - before.top,
+      }, "window"))
     }
     cm.focus()
   }
@@ -512,6 +525,9 @@ export function render({model, el, view}) {
   }
 
   function fire_key(spec, name) {
+    if (model.disabled) {
+      return
+    }
     commit(true)
     const cursor = editor.codemirror.getCursor()
     model.send_msg({kind: "key", name, key: spec, value: editor.value(), line: cursor.line, ch: cursor.ch})
@@ -539,7 +555,7 @@ export function render({model, el, view}) {
       return
     }
     const pos = cm.getCursor()
-    if (cm.getLine(pos.line).trim() !== "/") {
+    if (change.origin !== "+input" || pos.ch !== 1 || cm.getLine(pos.line) !== "/") {
       return
     }
     const caret = cm.cursorCoords(pos, "window")
@@ -677,16 +693,17 @@ export function render({model, el, view}) {
     root.style.setProperty("--pnmde-min-rows", `${model.min_rows}`)
     root.style.setProperty(
       "--pnmde-max-height",
-      model.max_rows == null ? "none" : `calc(${model.max_rows} * var(--pnmde-line-height) + 8px)`,
+      model.max_rows == null ? "none" : `calc(${Math.max(model.min_rows, model.max_rows)} * var(--pnmde-line-height) + 8px)`,
     )
   }
 
   function sync_disabled() {
+    root.classList.toggle("pnmde-disabled", model.disabled)
     if (editor == null) {
+      render_lazy()
       return
     }
     editor.codemirror.setOption("readOnly", model.disabled)
-    root.classList.toggle("pnmde-disabled", model.disabled)
   }
 
   // The editor takes `--pnmde-split` of the root and the preview takes the
@@ -755,6 +772,7 @@ export function render({model, el, view}) {
   sync_layout()
   sync_theme()
   create()
+  sync_disabled()
   sync_preview()
   const unwatch_theme = watch_theme(sync_theme)
 
@@ -803,7 +821,9 @@ export function render({model, el, view}) {
     if (msg == null) {
       return
     } else if (msg.kind === "focus") {
-      if (editor == null) {
+      if (model.disabled) {
+        return
+      } else if (editor == null) {
         activate(null)
       } else {
         editor.codemirror.focus()

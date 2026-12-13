@@ -64,6 +64,23 @@
   --pnmde-border: #3d444d;
 }
 
+/* The preview is a separate view with its own shadow root, whose `:host`
+   rules define the design variables it reads. Rules from this scope win
+   over `:host`, so the forced palette is applied on the host element. */
+.pnmde-root.pnmde-theme-light .pnmde-preview-pane,
+.pnmde-root.pnmde-theme-dark .pnmde-preview-pane {
+  --panel-on-background-color: var(--pnmde-on-surface);
+  --panel-on-surface-color: var(--pnmde-on-surface);
+  --panel-background-color: var(--pnmde-surface);
+  --panel-surface-color: var(--pnmde-surface);
+  --panel-border-color: var(--pnmde-border);
+  --mui-palette-text-primary: var(--pnmde-on-surface);
+  --mui-palette-background-paper: var(--pnmde-surface);
+  --mui-palette-background-default: var(--pnmde-surface);
+  --mui-palette-divider: var(--pnmde-border);
+  color: var(--pnmde-on-surface);
+}
+
 /* Set for theme='dark' and for theme='auto' on a dark design. Native
    scrollbars and form controls follow color-scheme. */
 .pnmde-root.pnmde-dark {

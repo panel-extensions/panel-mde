@@ -795,7 +795,7 @@ class TestTheme:
 
     @pytest.mark.parametrize('theme', ['light', 'dark'])
     def test_forced_theme(self, page, theme):
-        editor = MarkdownEditor(value="# Title\n\nSome `code` and a [link](https://x.org)", theme=theme)
+        editor = MarkdownEditor(value="# Title\n\nSome `code` and a [link](https://x.org)", theme=theme, preview=True)
         serve_component(page, editor)
 
         root = page.locator('.pnmde-root')
@@ -809,6 +809,8 @@ class TestTheme:
         assert is_light(css(page, '.editor-toolbar', 'backgroundColor')) is not dark
         assert is_light(css(page, '.editor-toolbar button.bold', 'color')) is dark
         assert css(page, '.pnmde-root', 'colorScheme') == theme
+        expect(page.locator('.pnmde-preview p').first).to_be_visible()
+        assert is_light(css(page, '.pnmde-preview p', 'color')) is dark
 
     def test_dark_theme_cursor_and_selection_are_visible(self, page):
         editor = MarkdownEditor(value="hello world", theme='dark')
@@ -1011,6 +1013,18 @@ class TestKeyHooks:
         assert (slashes[1].line, slashes[1].ch) == (1, 1)
         assert slashes[1].top > event.top
 
+    def test_slash_after_whitespace_is_ignored(self, page):
+        editor = MarkdownEditor(slash_menu=True)
+        slashes = []
+        editor.on_slash(slashes.append)
+        serve_component(page, editor)
+
+        click_editor(page)
+        page.keyboard.type("  /")
+        wait_until(lambda: editor.value == "  /", page)
+        page.wait_for_timeout(200)
+        assert slashes == []
+
     def test_slash_disabled_by_default(self, page):
         editor = MarkdownEditor()
         slashes = []
@@ -1100,8 +1114,9 @@ class TestLazy:
         page.locator('.pnmde-lazy').focus()
         expect(page.locator('.CodeMirror-focused')).to_have_count(1)
 
-    def test_text_does_not_move_when_activated(self, page):
-        editor = MarkdownEditor(value="first line", lazy=True, compact=True, width=400)
+    @pytest.mark.parametrize('compact', [True, False])
+    def test_text_does_not_move_when_activated(self, page, compact):
+        editor = MarkdownEditor(value="first line", lazy=True, compact=compact, width=400)
         serve_component(page, editor)
 
         before = page.locator('.pnmde-lazy-text').evaluate(TEXT_BOX)
@@ -1109,4 +1124,35 @@ class TestLazy:
         expect(page.locator(EDITOR)).to_be_visible()
         after = page.locator('.CodeMirror-line').first.evaluate(TEXT_BOX)
         assert abs(before['x'] - after['x']) <= 1.5
-        assert abs(before['y'] - after['y']) <= 1.5
+        if compact:
+            assert abs(before['y'] - after['y']) <= 1.5
+
+    @pytest.mark.parametrize('compact', [True, False])
+    def test_click_puts_the_caret_on_the_clicked_line(self, page, compact):
+        editor = MarkdownEditor(value="line one\nline two\nline three\nline four", lazy=True, compact=compact, width=400)
+        serve_component(page, editor)
+
+        height = page.locator('.pnmde-lazy-text').evaluate('el => el.getBoundingClientRect().height')
+        page.locator('.pnmde-lazy-text').click(position={'x': 10, 'y': height * 0.62})
+        expect(page.locator(EDITOR)).to_be_visible()
+        assert page.locator(EDITOR).evaluate('el => el.CodeMirror.getCursor().line') == 2
+
+    def test_disabled_lazy_editor_does_not_activate(self, page):
+        editor = MarkdownEditor(value="read only", lazy=True, disabled=True)
+        serve_component(page, editor)
+
+        expect(page.locator('.pnmde-root')).to_have_class(re.compile('pnmde-disabled'))
+        page.locator('.pnmde-lazy').click()
+        expect(page.locator(EDITOR)).to_have_count(0)
+        assert editor.focused is False
+
+    def test_shortcut_is_inert_while_disabled(self, page):
+        editor = MarkdownEditor(value="x", shortcuts={"Mod-Enter": "submit"}, disabled=True)
+        seen = []
+        editor.on_key("submit", seen.append)
+        serve_component(page, editor)
+
+        click_editor(page)
+        page.keyboard.press("ControlOrMeta+Enter")
+        page.wait_for_timeout(300)
+        assert seen == []

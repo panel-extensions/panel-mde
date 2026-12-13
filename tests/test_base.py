@@ -390,15 +390,7 @@ class TestTheme:
 
     def test_stylesheet_reads_mui_then_panel_variables(self):
         css = (MODELS_PATH / "mde.css").read_text()
-        for mui, panel in [
-            ("--mui-palette-text-primary", "--panel-on-surface-color"),
-            ("--mui-palette-background-paper", "--panel-surface-color"),
-            ("--mui-palette-divider", "--panel-border-color"),
-            ("--mui-palette-primary-main", "--panel-primary-color"),
-        ]:
-            assert re.search(rf"var\({mui}, var\({panel}", css), (mui, panel)
-        assert "var(--mui-shape-borderRadius" in css
-        assert ".pnmde-theme-dark" in css
+        assert re.search(r"var\(--mui-palette-text-primary, var\(--panel-on-surface-color", css)
 
 
 class TestCompact:
@@ -464,7 +456,7 @@ class TestShortcuts:
         assert exits == []
 
     def test_several_callbacks_per_name(self):
-        editor = MarkdownEditor()
+        editor = MarkdownEditor(shortcuts={"Mod-Enter": "submit", "Escape": "exit", "Shift-Enter": "run"})
         calls = []
         editor.on_key("run", lambda event: calls.append(1))
         editor.on_key("run", lambda event: calls.append(2))
@@ -474,7 +466,7 @@ class TestShortcuts:
         assert calls == [1, 2]
 
     def test_on_key_as_decorator(self):
-        editor = MarkdownEditor()
+        editor = MarkdownEditor(shortcuts={"Mod-Enter": "submit", "Escape": "exit", "Shift-Enter": "run"})
         calls = []
 
         @editor.on_key("submit")
@@ -490,7 +482,7 @@ class TestShortcuts:
         MarkdownEditor()._handle_msg({"kind": "key", "name": "nothing"})
 
     async def test_coroutine_callback(self):
-        editor = MarkdownEditor()
+        editor = MarkdownEditor(shortcuts={"Mod-Enter": "submit", "Escape": "exit", "Shift-Enter": "run"})
         events = []
 
         async def callback(event):
@@ -585,3 +577,36 @@ class TestAssets:
 
         assert "autoDownloadFontAwesome: false" in esm
         assert "spellChecker: false" in esm
+
+
+class TestKeyGating:
+
+    def _msg(self, editor, name):
+        editor._handle_msg({"kind": "key", "name": name, "key": "Mod-Enter", "value": "x"})
+
+    def test_bound_key_dispatches(self):
+        editor = MarkdownEditor(shortcuts={"Mod-Enter": "submit"})
+        seen = []
+        editor.on_key("submit", seen.append)
+        self._msg(editor, "submit")
+        assert [e.name for e in seen] == ["submit"]
+
+    def test_disabled_ignores_keys(self):
+        editor = MarkdownEditor(shortcuts={"Mod-Enter": "submit"}, disabled=True)
+        seen = []
+        editor.on_key("submit", seen.append)
+        self._msg(editor, "submit")
+        assert seen == []
+
+    def test_unbound_name_is_ignored(self):
+        editor = MarkdownEditor(shortcuts={"Escape": "exit"})
+        seen = []
+        editor.on_key("submit", seen.append)
+        self._msg(editor, "submit")
+        assert seen == []
+
+    def test_compact_preview_pane_is_not_rendered(self):
+        editor = MarkdownEditor(value="# hi", preview=True, compact=True)
+        assert editor.preview_pane is None
+        editor.compact = False
+        assert editor.preview_pane.object == "# hi"

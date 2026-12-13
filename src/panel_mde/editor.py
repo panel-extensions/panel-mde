@@ -195,7 +195,8 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
 
     max_rows = param.Integer(default=10, bounds=(1, None), allow_None=True, doc="""
         In `compact` mode, the number of lines the editor grows to before it
-        scrolls. `None` lets it grow without limit.""")
+        scrolls. `None` lets it grow without limit. Values below `min_rows`
+        are treated as `min_rows`.""")
 
     min_rows = param.Integer(default=1, bounds=(1, None), doc="""
         In `compact` mode, the number of lines the editor shows when empty.""")
@@ -230,7 +231,7 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
         `on_key(name, callback)`. Keys use CodeMirror's names (`Enter`,
         `Esc`, `Up`, `Ctrl-S`, `Shift-Alt-K`); `Mod` stands for Cmd on macOS
         and Ctrl elsewhere, and DOM names such as `Escape` and `ArrowUp`
-        are accepted too.""")
+        are accepted too. Bindings are inert while the editor is `disabled`.""")
 
     slash_menu = param.Boolean(default=False, doc="""
         Whether typing `/` at the start of an empty line calls the callbacks
@@ -355,9 +356,9 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
         """Remove keyboard focus from the editor."""
         self._send_msg({"kind": "blur"})
 
-    @param.depends("preview", watch=True, on_init=True)
+    @param.depends("preview", "compact", watch=True, on_init=True)
     def _setup_preview(self):
-        if self.preview and self.preview_pane is None:
+        if self.preview and not self.compact and self.preview_pane is None:
             self.preview_pane = Markdown(
                 self.value, sizing_mode="stretch_both",
                 margin=0, css_classes=["pnmde-preview-pane"],
@@ -377,7 +378,8 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
         # Only feed the preview while it is visible; rendering markdown on
         # every keystroke for a hidden pane is pure overhead.
         if isinstance(self.preview_pane, Markdown):
-            self.preview_pane.object = self.value if self.preview else ""
+            visible = self.preview and not self.compact
+            self.preview_pane.object = self.value if visible else ""
 
     def _dispatch(self, callbacks: list[t.Callable], event: t.Any) -> None:
         for callback in list(callbacks):
@@ -389,6 +391,8 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
         kind = data.get("kind")
         if kind == "key":
             name = str(data.get("name") or "")
+            if self.disabled or name not in self.shortcuts.values():
+                return
             event = KeyEvent(
                 name=name,
                 key=str(data.get("key") or ""),

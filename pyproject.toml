@@ -124,6 +124,10 @@ select = [
     "UP036",
 ]
 
+[tool.ruff.lint.per-file-ignores]
+"scripts/*" = ["T201"]
+"hatch_build.py" = ["T201"]
+
 [tool.pytest.ini_options]
 addopts = "--pyargs --doctest-ignore-import-errors --color=yes"
 norecursedirs = "doc .git dist build _build .ipynb_checkpoints examples"
