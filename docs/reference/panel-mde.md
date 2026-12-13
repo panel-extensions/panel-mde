@@ -189,8 +189,10 @@ scrollbars dark too.
 
 ![The same editors in panel-material-ui's dark theme](../assets/images/editor-dark.png)
 
-`theme='light'` and `theme='dark'` pin a built-in palette instead, keeping only
-the primary color from the design:
+`theme='light'` and `theme='dark'` pin a built-in palette instead. `'light'`
+keeps the primary color from the design; `'dark'` takes it only from
+panel-material-ui and otherwise uses its own lighter blue, since Panel's default
+primary is too dark on the dark background:
 
 ```python
 MarkdownEditor(value="# Always dark", theme="dark")

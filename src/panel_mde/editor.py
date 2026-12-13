@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import typing as t
 from dataclasses import dataclass
 from functools import partial
@@ -75,6 +76,16 @@ class Shortcuts(param.Dict):
                 f"Shortcuts parameter {self.name!r} maps keys to names, both "
                 f"non-empty strings, e.g. {{'Mod-Enter': 'submit'}}; got {invalid!r}."
             )
+
+
+log = logging.getLogger(__name__)
+
+
+def _number(value: t.Any, cast: type) -> t.Any:
+    try:
+        return cast(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return cast(0)
 
 
 @dataclass(frozen=True)
@@ -255,8 +266,10 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
         panel-material-ui theme when the editor sits inside one (its palette,
         divider, primary color, font and corner radius), Panel's design
         variables otherwise, and switches to dark styling when the resolved
-        text color is light. `'light'` and `'dark'` force a built-in palette
-        while still taking the primary color from the design.""")
+        text color is light. `'light'` forces the built-in light palette
+        with the primary color from the design. `'dark'` forces the built-in
+        dark palette and takes the primary color only from panel-material-ui,
+        otherwise using its own lighter blue.""")
 
     toolbar = Toolbar(default=True, doc="""
         The formatting toolbar. `True` renders the default toolbar (none in
@@ -383,7 +396,10 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
 
     def _dispatch(self, callbacks: list[t.Callable], event: t.Any) -> None:
         for callback in list(callbacks):
-            state.execute(partial(callback, event))
+            try:
+                state.execute(partial(callback, event))
+            except Exception:
+                log.exception("Error in MarkdownEditor callback %r", callback)
 
     def _handle_msg(self, data: t.Any) -> None:
         if not isinstance(data, dict):
@@ -397,8 +413,8 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
                 name=name,
                 key=str(data.get("key") or ""),
                 value=str(data.get("value") or ""),
-                line=int(data.get("line") or 0),
-                ch=int(data.get("ch") or 0),
+                line=_number(data.get("line"), int),
+                ch=_number(data.get("ch"), int),
             )
             self._dispatch(self._key_callbacks.get(name, []), event)
             return
@@ -406,11 +422,11 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
             if not self.slash_menu:
                 return
             event = SlashEvent(
-                line=int(data.get("line") or 0),
-                ch=int(data.get("ch") or 0),
-                left=float(data.get("left") or 0),
-                top=float(data.get("top") or 0),
-                bottom=float(data.get("bottom") or 0),
+                line=_number(data.get("line"), int),
+                ch=_number(data.get("ch"), int),
+                left=_number(data.get("left"), float),
+                top=_number(data.get("top"), float),
+                bottom=_number(data.get("bottom"), float),
             )
             self._dispatch(self._slash_callbacks, event)
             return

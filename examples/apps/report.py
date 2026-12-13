@@ -41,8 +41,11 @@ def open_menu(editor, event):
 
 def insert_block(event):
     editor, line = menu_target["editor"], menu_target["line"]
+    if event.new is None:
+        return
     menu.visible = False
-    if editor is None or event.new is None:
+    menu.value = None
+    if editor is None:
         return
     lines = editor.value.split("\n")
     lines[line] = BLOCKS[event.new["label"]]

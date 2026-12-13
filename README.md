@@ -170,7 +170,7 @@ The editor and the preview split the space evenly, and the divider between them 
 
 ### Theming
 
-The default `theme="auto"` follows the surrounding design. Inside panel-material-ui components the editor uses the MUI palette (text, paper background, divider, primary color), the font and the corner radius, so it switches with the app's light/dark toggle; elsewhere it uses Panel's design variables. `theme="light"` and `theme="dark"` pin a built-in palette and keep only the primary color from the design.
+The default `theme="auto"` follows the surrounding design. Inside panel-material-ui components the editor uses the MUI palette (text, paper background, divider, primary color), the font and the corner radius, so it switches with the app's light/dark toggle; elsewhere it uses Panel's design variables. `theme="light"` and `theme="dark"` pin a built-in palette. `light` keeps the primary color from the design, while `dark` takes it only from panel-material-ui and otherwise uses its own lighter blue.
 
 ```python
 import panel_material_ui as pmui
@@ -183,7 +183,7 @@ Every color comes from a `--pnmde-*` CSS variable (`--pnmde-surface`, `--pnmde-o
 
 ### Compact inputs
 
-`compact=True` turns the editor into a comment box: no toolbar (unless `toolbar` is an explicit list), no status bar or preview, the body font, and a height that grows with the content from `min_rows` to `max_rows` lines before it scrolls.
+`compact=True` turns the editor into a comment box: no toolbar (unless `toolbar` is an explicit list), no preview (and no status bar unless `status_bar=True`), the body font, and a height that grows with the content from `min_rows` to `max_rows` lines before it scrolls.
 
 ```python
 comment = MarkdownEditor(compact=True, placeholder="Add a comment...", max_rows=6)

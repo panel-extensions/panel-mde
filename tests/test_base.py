@@ -427,6 +427,13 @@ class TestCompact:
             MarkdownEditor(min_rows=0)
 
 
+    def test_compact_preview_pane_is_not_rendered(self):
+        editor = MarkdownEditor(value="# hi", preview=True, compact=True)
+        assert editor.preview_pane is None
+        editor.compact = False
+        assert editor.preview_pane.object == "# hi"
+
+
 class TestShortcuts:
 
     def test_default_empty(self):
@@ -478,8 +485,41 @@ class TestShortcuts:
         assert calls == ["submit"]
         assert callable(submit)
 
-    def test_unknown_name_is_ignored(self):
-        MarkdownEditor()._handle_msg({"kind": "key", "name": "nothing"})
+    def test_disabled_ignores_keys(self):
+        editor = MarkdownEditor(shortcuts={"Mod-Enter": "submit"}, disabled=True)
+        seen = []
+        editor.on_key("submit", seen.append)
+        editor._handle_msg({"kind": "key", "name": "submit"})
+        assert seen == []
+
+    def test_unbound_name_is_ignored(self):
+        editor = MarkdownEditor(shortcuts={"Escape": "exit"})
+        seen = []
+        editor.on_key("submit", seen.append)
+        editor._handle_msg({"kind": "key", "name": "submit"})
+        assert seen == []
+
+    def test_raising_callback_does_not_block_the_rest(self):
+        editor = MarkdownEditor(shortcuts={"Mod-Enter": "submit"})
+        seen = []
+
+        def broken(event):
+            raise RuntimeError("boom")
+
+        editor.on_key("submit", broken)
+        editor.on_key("submit", seen.append)
+        editor._handle_msg({"kind": "key", "name": "submit"})
+        assert len(seen) == 1
+
+    def test_malformed_numbers_do_not_raise(self):
+        editor = MarkdownEditor(shortcuts={"Mod-Enter": "submit"}, slash_menu=True)
+        keys, slashes = [], []
+        editor.on_key("submit", keys.append)
+        editor.on_slash(slashes.append)
+        editor._handle_msg({"kind": "key", "name": "submit", "line": "x", "ch": [1]})
+        editor._handle_msg({"kind": "slash", "line": "x", "left": "nan?", "top": None})
+        assert (keys[0].line, keys[0].ch) == (0, 0)
+        assert (slashes[0].line, slashes[0].left) == (0, 0)
 
     async def test_coroutine_callback(self):
         editor = MarkdownEditor(shortcuts={"Mod-Enter": "submit", "Escape": "exit", "Shift-Enter": "run"})
@@ -577,36 +617,3 @@ class TestAssets:
 
         assert "autoDownloadFontAwesome: false" in esm
         assert "spellChecker: false" in esm
-
-
-class TestKeyGating:
-
-    def _msg(self, editor, name):
-        editor._handle_msg({"kind": "key", "name": name, "key": "Mod-Enter", "value": "x"})
-
-    def test_bound_key_dispatches(self):
-        editor = MarkdownEditor(shortcuts={"Mod-Enter": "submit"})
-        seen = []
-        editor.on_key("submit", seen.append)
-        self._msg(editor, "submit")
-        assert [e.name for e in seen] == ["submit"]
-
-    def test_disabled_ignores_keys(self):
-        editor = MarkdownEditor(shortcuts={"Mod-Enter": "submit"}, disabled=True)
-        seen = []
-        editor.on_key("submit", seen.append)
-        self._msg(editor, "submit")
-        assert seen == []
-
-    def test_unbound_name_is_ignored(self):
-        editor = MarkdownEditor(shortcuts={"Escape": "exit"})
-        seen = []
-        editor.on_key("submit", seen.append)
-        self._msg(editor, "submit")
-        assert seen == []
-
-    def test_compact_preview_pane_is_not_rendered(self):
-        editor = MarkdownEditor(value="# hi", preview=True, compact=True)
-        assert editor.preview_pane is None
-        editor.compact = False
-        assert editor.preview_pane.object == "# hi"
