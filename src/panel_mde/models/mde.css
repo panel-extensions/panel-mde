@@ -2,9 +2,11 @@
  * Panel-specific layout and theming on top of the vendored EasyMDE
  * stylesheet. Loaded into the component's shadow root via `_stylesheets`.
  *
- * Colours resolve against Panel's design tokens where they exist and fall
- * back to EasyMDE's light defaults, so the editor follows `pn.config.theme`
- * without needing a separate dark stylesheet.
+ * Every color resolves through the --pnmde-* tokens below: panel-material-ui's
+ * MUI variables when an ancestor defines them, Panel's design variables
+ * otherwise, and light defaults last. The vendored stylesheet hard-codes a
+ * light palette, so each of its colors is overridden here in terms of the
+ * tokens, which is what makes the dark theme work without a second sheet.
  */
 
 :host {
@@ -15,10 +17,22 @@
 
 .pnmde-root {
   --pnmde-min-height: 240px;
-  --pnmde-border: var(--panel-surface-border-color, #d0d7de);
-  --pnmde-surface: var(--panel-surface-color, #fff);
-  --pnmde-on-surface: var(--panel-on-surface-color, #24292f);
+  --pnmde-on-surface: var(--mui-palette-text-primary, var(--panel-on-surface-color, #24292f));
+  --pnmde-surface: var(--mui-palette-background-paper, var(--panel-surface-color, #fff));
+  --pnmde-border: var(--mui-palette-divider, var(--panel-border-color, color-mix(in srgb, var(--pnmde-on-surface) 20%, transparent)));
+  --pnmde-primary: var(--mui-palette-primary-main, var(--panel-primary-color, #0969da));
+  --pnmde-danger: var(--mui-palette-error-main, var(--panel-danger-color, #d1242f));
+  --pnmde-radius: var(--mui-shape-borderRadius, 4px);
   --pnmde-muted: color-mix(in srgb, var(--pnmde-on-surface) 55%, transparent);
+  --pnmde-subtle: color-mix(in srgb, var(--pnmde-on-surface) 6%, var(--pnmde-surface));
+  --pnmde-body-font: var(--bokeh-base-font, inherit);
+  --pnmde-code-font: var(--panel-code-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  --pnmde-editor-font: var(--pnmde-code-font);
+  --pnmde-font-size: 0.9rem;
+  --pnmde-line-height: calc(var(--pnmde-font-size) * 1.55);
+  --pnmde-padding: 0.5rem 0.75rem;
+  --pnmde-min-rows: 1;
+  --pnmde-max-height: none;
   --pnmde-gap: 0.5rem;
   --pnmde-handle: 0.75rem;
   --pnmde-split: 50%;
@@ -31,6 +45,29 @@
   min-width: 0;
   width: 100%;
   color: var(--pnmde-on-surface);
+  color-scheme: light;
+}
+
+/* --- Theme ------------------------------------------------------------ */
+
+/* theme='light' and theme='dark' pin the palette; the primary color still
+   comes from the design. */
+.pnmde-root.pnmde-theme-light {
+  --pnmde-on-surface: #1f2328;
+  --pnmde-surface: #ffffff;
+  --pnmde-border: #d0d7de;
+}
+
+.pnmde-root.pnmde-theme-dark {
+  --pnmde-on-surface: #e6edf3;
+  --pnmde-surface: #161b22;
+  --pnmde-border: #3d444d;
+}
+
+/* Set for theme='dark' and for theme='auto' on a dark design. Native
+   scrollbars and form controls follow color-scheme. */
+.pnmde-root.pnmde-dark {
+  color-scheme: dark;
 }
 
 .pnmde-root.pnmde-preview-bottom {
@@ -53,8 +90,9 @@
   min-width: 0;
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--pnmde-border);
-  border-radius: 4px;
+  border-radius: var(--pnmde-radius);
   background: var(--pnmde-surface);
+  color: var(--pnmde-on-surface);
 }
 
 /* The two panes split the container at --pnmde-split, which the handle between
@@ -135,13 +173,25 @@
   flex: 1 1 auto;
   min-height: var(--pnmde-min-height);
   height: auto;
-  padding: 0.5rem 0.75rem;
+  padding: var(--pnmde-padding);
   border-color: var(--pnmde-border);
+  border-bottom-left-radius: var(--pnmde-radius);
+  border-bottom-right-radius: var(--pnmde-radius);
   background: var(--pnmde-surface);
   color: var(--pnmde-on-surface);
-  font-family: var(--panel-code-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-  font-size: 0.9rem;
+  font-family: var(--pnmde-editor-font);
+  font-size: var(--pnmde-font-size);
   line-height: 1.55;
+}
+
+.pnmde-root.pnmde-no-toolbar .EasyMDEContainer .CodeMirror {
+  border-radius: var(--pnmde-radius);
+}
+
+.pnmde-editor .EasyMDEContainer .CodeMirror-focused {
+  border-color: var(--pnmde-primary);
+  outline: 1px solid var(--pnmde-primary);
+  outline-offset: -1px;
 }
 
 /* CodeMirror sizes its own scroller; let flex drive it instead. */
@@ -150,7 +200,8 @@
   flex: 1 1 auto;
 }
 
-.pnmde-editor .EasyMDEContainer .CodeMirror-cursor {
+.pnmde-editor .EasyMDEContainer .CodeMirror-cursor,
+.pnmde-editor .EasyMDEContainer div.CodeMirror-secondarycursor {
   border-left-color: var(--pnmde-on-surface);
 }
 
@@ -160,7 +211,54 @@
 
 .pnmde-editor .EasyMDEContainer .CodeMirror-selected,
 .pnmde-editor .EasyMDEContainer .CodeMirror-focused .CodeMirror-selected {
-  background: color-mix(in srgb, var(--panel-primary-color, #0969da) 22%, transparent);
+  background: color-mix(in srgb, var(--pnmde-primary) 22%, transparent);
+}
+
+.pnmde-editor .CodeMirror-line::selection,
+.pnmde-editor .CodeMirror-line > span::selection,
+.pnmde-editor .CodeMirror-line > span > span::selection {
+  background: color-mix(in srgb, var(--pnmde-primary) 30%, transparent);
+}
+
+.pnmde-editor .CodeMirror-gutters {
+  border-right-color: var(--pnmde-border);
+  background: var(--pnmde-subtle);
+}
+
+.pnmde-editor .CodeMirror-linenumber {
+  color: var(--pnmde-muted);
+}
+
+.pnmde-editor .CodeMirror-gutter-filler,
+.pnmde-editor .CodeMirror-scrollbar-filler {
+  background: var(--pnmde-surface);
+}
+
+/* Markdown syntax colors, replacing EasyMDE's light-only palette. Inline code
+   is styled as cm-comment. */
+.pnmde-editor .cm-s-easymde .cm-comment {
+  background: color-mix(in srgb, var(--pnmde-on-surface) 8%, transparent);
+}
+
+.pnmde-editor .cm-s-easymde .cm-link,
+.pnmde-editor .cm-s-easymde .cm-quote {
+  color: var(--pnmde-muted);
+}
+
+.pnmde-editor .cm-s-easymde .cm-url {
+  color: color-mix(in srgb, var(--pnmde-on-surface) 45%, transparent);
+}
+
+.pnmde-editor .cm-s-easymde .cm-string {
+  color: var(--pnmde-primary);
+}
+
+.pnmde-root.pnmde-dark .cm-s-easymde .cm-tag {
+  color: #7ee787;
+}
+
+.pnmde-root.pnmde-dark .cm-s-easymde .cm-attribute {
+  color: #d2a8ff;
 }
 
 /* --- Toolbar ---------------------------------------------------------- */
@@ -169,6 +267,9 @@
   flex: 0 0 auto;
   padding: 2px 4px;
   border-color: var(--pnmde-border);
+  border-top-left-radius: var(--pnmde-radius);
+  border-top-right-radius: var(--pnmde-radius);
+  background: var(--pnmde-surface);
   opacity: 1;
 }
 
@@ -198,7 +299,7 @@
 }
 
 .pnmde-editor .editor-toolbar button.active {
-  color: var(--panel-primary-color, #0969da);
+  color: var(--pnmde-primary);
 }
 
 .pnmde-editor .editor-toolbar button svg {
@@ -212,12 +313,39 @@
   color: transparent;
 }
 
+.pnmde-editor .editor-toolbar .easymde-dropdown,
+.pnmde-editor .editor-toolbar .easymde-dropdown:hover {
+  background: transparent;
+  border-color: transparent;
+}
+
+.pnmde-editor .easymde-dropdown-content {
+  border: 1px solid var(--pnmde-border);
+  border-radius: var(--pnmde-radius);
+  background: var(--pnmde-surface);
+  color: var(--pnmde-on-surface);
+}
+
+.pnmde-root.pnmde-dark .easymde-dropdown-content {
+  box-shadow: 0 8px 16px 0 rgba(0, 0, 0, 0.6);
+}
+
+/* EasyMDE's own preview is never shown, but keep it legible if a user
+   toolbar reaches it. */
+.pnmde-editor .editor-preview,
+.pnmde-editor .editor-preview-side {
+  background: var(--pnmde-surface);
+  color: var(--pnmde-on-surface);
+  border-color: var(--pnmde-border);
+}
+
 /* --- Status bar ------------------------------------------------------- */
 
 .pnmde-editor .editor-statusbar {
   flex: 0 0 auto;
   padding: 2px 4px;
   color: var(--pnmde-muted);
+  font-family: var(--pnmde-body-font);
   font-size: 0.75rem;
 }
 
@@ -243,18 +371,18 @@
   padding: 0 0.4em;
   border: 1px dashed var(--pnmde-border);
   border-radius: 4px;
-  background: color-mix(in srgb, var(--panel-primary-color, #0969da) 10%, transparent);
+  background: color-mix(in srgb, var(--pnmde-primary) 10%, transparent);
   color: var(--pnmde-muted);
-  font-family: var(--panel-font, inherit);
+  font-family: var(--pnmde-body-font);
   font-size: 0.75rem;
   white-space: nowrap;
 }
 
 .pnmde-editor .pnmde-upload-error {
-  border-color: var(--panel-danger-color, #d1242f);
+  border-color: var(--pnmde-danger);
   border-style: solid;
-  background: color-mix(in srgb, var(--panel-danger-color, #d1242f) 12%, transparent);
-  color: var(--panel-danger-color, #d1242f);
+  background: color-mix(in srgb, var(--pnmde-danger) 12%, transparent);
+  color: var(--pnmde-danger);
   white-space: normal;
 }
 
@@ -272,4 +400,64 @@
 .pnmde-preview-pane td {
   border: 1px solid var(--pnmde-border);
   padding: 0.25rem 0.5rem;
+}
+
+/* --- Compact ---------------------------------------------------------- */
+
+/* Short inputs such as comments: body font, tighter padding and a height
+   that follows the content between --pnmde-min-rows lines and
+   --pnmde-max-height, both set from min_rows/max_rows. EasyMDE writes the
+   scroller's min-height inline, hence !important. */
+.pnmde-root.pnmde-compact {
+  --pnmde-min-height: 0px;
+  --pnmde-editor-font: var(--pnmde-body-font);
+  --pnmde-font-size: 0.875rem;
+  --pnmde-padding: 0.25rem 0.5rem;
+}
+
+.pnmde-root.pnmde-compact .EasyMDEContainer .CodeMirror-scroll {
+  min-height: calc(var(--pnmde-min-rows) * var(--pnmde-line-height) + 8px) !important;
+  max-height: var(--pnmde-max-height);
+}
+
+/* --- Lazy ------------------------------------------------------------- */
+
+/* Mirrors the CodeMirror box (border, padding, font, line height and the
+   4px line padding CodeMirror adds) so creating the editor on first use
+   does not move the text. */
+.pnmde-lazy {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-height: max(var(--pnmde-min-height), calc(var(--pnmde-min-rows) * var(--pnmde-line-height) + 8px + 2px + 0.5rem));
+  max-height: var(--pnmde-max-height);
+  overflow: auto;
+  padding: var(--pnmde-padding);
+  border: 1px solid var(--pnmde-border);
+  border-radius: var(--pnmde-radius);
+  background: var(--pnmde-surface);
+  color: var(--pnmde-on-surface);
+  font-family: var(--pnmde-editor-font);
+  font-size: var(--pnmde-font-size);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+
+.pnmde-lazy-text {
+  padding: 4px;
+}
+
+.pnmde-lazy:focus {
+  outline: none;
+}
+
+.pnmde-lazy.pnmde-lazy-empty .pnmde-lazy-text::after {
+  content: attr(data-placeholder);
+  color: var(--pnmde-muted);
+}
+
+.pnmde-root.pnmde-disabled .pnmde-lazy {
+  background: color-mix(in srgb, var(--pnmde-on-surface) 4%, var(--pnmde-surface));
+  cursor: default;
 }

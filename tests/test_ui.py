@@ -1,4 +1,5 @@
 import asyncio
+import re
 
 import pytest
 
@@ -778,3 +779,334 @@ def test_usable_when_attached_after_render(page):
     page.keyboard.press("End")
     page.keyboard.type("!")
     wait_until(lambda: editor.value == "# Title!", page)
+
+
+def css(page, selector, prop):
+    return page.locator(selector).first.evaluate(f"el => getComputedStyle(el).{prop}")
+
+
+def is_light(color):
+    # Computed colors are rgb()/rgba(); the first three numbers are 0-255.
+    r, g, b = (float(v) for v in color[color.index('(') + 1:].replace(')', '').replace(',', ' ').split()[:3])
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.5
+
+
+class TestTheme:
+
+    @pytest.mark.parametrize('theme', ['light', 'dark'])
+    def test_forced_theme(self, page, theme):
+        editor = MarkdownEditor(value="# Title\n\nSome `code` and a [link](https://x.org)", theme=theme)
+        serve_component(page, editor)
+
+        root = page.locator('.pnmde-root')
+        if theme == 'dark':
+            expect(root).to_have_class(re.compile('pnmde-dark'))
+        else:
+            expect(root).not_to_have_class(re.compile('pnmde-dark'))
+        dark = theme == 'dark'
+        assert is_light(css(page, EDITOR, 'backgroundColor')) is not dark
+        assert is_light(css(page, EDITOR, 'color')) is dark
+        assert is_light(css(page, '.editor-toolbar', 'backgroundColor')) is not dark
+        assert is_light(css(page, '.editor-toolbar button.bold', 'color')) is dark
+        assert css(page, '.pnmde-root', 'colorScheme') == theme
+
+    def test_dark_theme_cursor_and_selection_are_visible(self, page):
+        editor = MarkdownEditor(value="hello world", theme='dark')
+        serve_component(page, editor)
+
+        click_editor(page)
+        assert is_light(css(page, '.CodeMirror-cursor', 'borderLeftColor'))
+        page.keyboard.press("ControlOrMeta+a")
+        expect(page.locator('.CodeMirror-selected').first).to_be_attached()
+        assert css(page, '.CodeMirror-selected', 'backgroundColor') != 'rgb(217, 217, 217)'
+
+    def test_auto_follows_design_variables(self, page):
+        # A dark design, as Panel's dark theme or panel-material-ui would
+        # inherit it into the component.
+        dark = ':host { --panel-surface-color: #202124; --panel-on-surface-color: #f1f3f4; --panel-border-color: #5f6368; }'
+        editor = MarkdownEditor(value="# Title", stylesheets=[dark])
+        serve_component(page, editor)
+
+        expect(page.locator('.pnmde-root')).to_have_class(re.compile('pnmde-dark'))
+        expect(page.locator(EDITOR)).to_have_css('background-color', 'rgb(32, 33, 36)')
+        expect(page.locator(EDITOR)).to_have_css('color', 'rgb(241, 243, 244)')
+        expect(page.locator('.editor-toolbar')).to_have_css('border-top-color', 'rgb(95, 99, 104)')
+
+    def test_auto_is_light_by_default(self, page):
+        editor = MarkdownEditor(value="# Title")
+        serve_component(page, editor)
+
+        expect(page.locator(EDITOR)).to_be_visible()
+        expect(page.locator('.pnmde-root')).not_to_have_class(re.compile('pnmde-dark'))
+        assert is_light(css(page, EDITOR, 'backgroundColor'))
+
+    def test_theme_switches_live(self, page):
+        editor = MarkdownEditor(value="# Title")
+        serve_component(page, editor)
+        expect(page.locator(EDITOR)).to_be_visible()
+
+        editor.theme = 'dark'
+        expect(page.locator('.pnmde-root')).to_have_class(re.compile('pnmde-dark'))
+        editor.theme = 'light'
+        expect(page.locator('.pnmde-root')).not_to_have_class(re.compile('pnmde-dark'))
+
+    @pytest.mark.parametrize('dark', [False, True])
+    def test_auto_follows_panel_material_ui(self, page, dark):
+        pmui = pytest.importorskip('panel_material_ui')
+        editor = MarkdownEditor(value="# Title")
+        serve_component(page, pmui.Column(editor, dark_theme=dark))
+
+        expect(page.locator(EDITOR)).to_be_visible()
+        root = page.locator('.pnmde-root')
+        if dark:
+            expect(root).to_have_class(re.compile('pnmde-dark'))
+            # MUI's dark paper, not Panel's surface color.
+            expect(page.locator(EDITOR)).to_have_css('background-color', 'rgb(18, 18, 18)')
+        else:
+            expect(root).not_to_have_class(re.compile('pnmde-dark'))
+            expect(page.locator(EDITOR)).to_have_css('background-color', 'rgb(255, 255, 255)')
+
+
+def editor_height(page):
+    return page.locator(EDITOR).bounding_box()['height']
+
+
+class TestCompact:
+
+    def test_no_toolbar_status_bar_or_preview(self, page):
+        editor = MarkdownEditor(compact=True, preview=True, placeholder="Add a comment")
+        serve_component(page, editor)
+
+        expect(page.locator(EDITOR)).to_be_visible()
+        expect(page.locator('.editor-toolbar')).to_have_count(0)
+        expect(page.locator('.editor-statusbar')).to_have_count(0)
+        expect(page.locator('.pnmde-preview')).to_be_hidden()
+        expect(page.locator('.CodeMirror-placeholder')).to_have_text("Add a comment")
+
+    def test_explicit_toolbar_is_kept(self, page):
+        editor = MarkdownEditor(compact=True, toolbar=['bold', 'italic'])
+        serve_component(page, editor)
+
+        expect(page.locator('.editor-toolbar button')).to_have_count(2)
+
+    def test_grows_with_content_up_to_max_rows(self, page):
+        editor = MarkdownEditor(compact=True, min_rows=1, max_rows=3, width=400)
+        serve_component(page, editor)
+
+        expect(page.locator(EDITOR)).to_be_visible()
+        one = editor_height(page)
+        assert one < 60
+
+        click_editor(page)
+        page.keyboard.type("one")
+        page.keyboard.press("Enter")
+        page.keyboard.type("two")
+        wait_until(lambda: editor_height(page) > one + 10, page)
+        two = editor_height(page)
+
+        for line in ("three", "four", "five", "six"):
+            page.keyboard.press("Enter")
+            page.keyboard.type(line)
+        wait_until(lambda: editor.value.endswith("six"), page)
+        capped = editor_height(page)
+        line = two - one
+        assert abs(capped - (one + 2 * line)) < 4
+        scroller = page.locator('.CodeMirror-scroll')
+        assert scroller.evaluate('el => el.scrollHeight > el.clientHeight')
+
+    def test_min_rows(self, page):
+        editor = MarkdownEditor(compact=True, min_rows=4, max_rows=None, width=400)
+        serve_component(page, editor)
+
+        expect(page.locator(EDITOR)).to_be_visible()
+        line = page.locator('.CodeMirror-line').first.bounding_box()['height']
+        assert editor_height(page) >= 4 * line
+
+    def test_switching_to_compact_drops_default_toolbar(self, page):
+        editor = MarkdownEditor()
+        serve_component(page, editor)
+        expect(page.locator('.editor-toolbar')).to_have_count(1)
+
+        editor.compact = True
+        expect(page.locator('.editor-toolbar')).to_have_count(0)
+
+
+class TestKeyHooks:
+
+    def test_shortcuts_send_events_instead_of_defaults(self, page):
+        editor = MarkdownEditor(shortcuts={"Mod-Enter": "submit", "Escape": "exit", "Shift-Enter": "run"})
+        events = []
+        editor.on_key("submit", events.append)
+        editor.on_key("exit", events.append)
+        editor.on_key("run", events.append)
+        serve_component(page, editor)
+
+        click_editor(page)
+        page.keyboard.type("hello")
+        page.keyboard.press("Shift+Enter")
+        wait_until(lambda: [e.name for e in events] == ["run"], page)
+        assert events[0].value == "hello"
+        assert (events[0].line, events[0].ch) == (0, 5)
+
+        page.keyboard.press("ControlOrMeta+Enter")
+        page.keyboard.press("Escape")
+        wait_until(lambda: [e.name for e in events] == ["run", "submit", "exit"], page)
+        assert events[1].key == "Mod-Enter"
+        # Shift+Enter did not insert a newline.
+        assert editor.value == "hello"
+
+    def test_shortcut_commits_deferred_value(self, page):
+        editor = MarkdownEditor(on_keyup=False, shortcuts={"Mod-Enter": "submit"})
+        submitted = []
+        editor.on_key("submit", lambda event: submitted.append(editor.value))
+        serve_component(page, editor)
+
+        click_editor(page)
+        page.keyboard.type("draft")
+        page.keyboard.press("ControlOrMeta+Enter")
+        wait_until(lambda: submitted == ["draft"], page)
+
+    def test_unbound_keys_keep_their_default(self, page):
+        editor = MarkdownEditor(shortcuts={"Mod-Enter": "submit"})
+        serve_component(page, editor)
+
+        click_editor(page)
+        page.keyboard.type("a")
+        page.keyboard.press("Enter")
+        page.keyboard.type("b")
+        wait_until(lambda: editor.value == "a\nb", page)
+
+    def test_shortcuts_update_live(self, page):
+        editor = MarkdownEditor()
+        events = []
+        editor.on_key("run", events.append)
+        serve_component(page, editor)
+        expect(page.locator(EDITOR)).to_be_visible()
+
+        editor.shortcuts = {"Shift-Enter": "run"}
+        click_editor(page)
+        page.keyboard.type("x")
+        page.keyboard.press("Shift+Enter")
+        wait_until(lambda: len(events) == 1, page)
+
+    def test_slash_on_empty_line(self, page):
+        editor = MarkdownEditor(slash_menu=True)
+        slashes = []
+        editor.on_slash(slashes.append)
+        serve_component(page, editor)
+
+        click_editor(page)
+        page.keyboard.type("/")
+        wait_until(lambda: len(slashes) == 1, page)
+        event = slashes[0]
+        assert (event.line, event.ch) == (0, 1)
+        assert event.bottom > event.top >= 0
+        assert event.left > 0
+
+        # Not at the start of an empty line: no event.
+        page.keyboard.type("x/")
+        page.keyboard.press("Enter")
+        page.keyboard.type("/")
+        wait_until(lambda: len(slashes) == 2, page)
+        assert (slashes[1].line, slashes[1].ch) == (1, 1)
+        assert slashes[1].top > event.top
+
+    def test_slash_disabled_by_default(self, page):
+        editor = MarkdownEditor()
+        slashes = []
+        editor.on_slash(slashes.append)
+        serve_component(page, editor)
+
+        click_editor(page)
+        page.keyboard.type("/")
+        wait_until(lambda: editor.value == "/", page)
+        page.wait_for_timeout(200)
+        assert slashes == []
+
+    def test_focus_blur_and_focused(self, page):
+        editor = MarkdownEditor()
+        serve_component(page, editor)
+        expect(page.locator(EDITOR)).to_be_visible()
+        assert not editor.focused
+
+        editor.focus()
+        expect(page.locator('.CodeMirror-focused')).to_have_count(1)
+        wait_until(lambda: editor.focused, page)
+        page.keyboard.type("typed")
+        wait_until(lambda: editor.value == "typed", page)
+
+        editor.blur()
+        expect(page.locator('.CodeMirror-focused')).to_have_count(0)
+        wait_until(lambda: not editor.focused, page)
+
+
+# The box of the text itself, independent of the padding around it.
+TEXT_BOX = """
+el => {
+  const range = document.createRange()
+  range.selectNodeContents(el)
+  const box = range.getBoundingClientRect()
+  return {x: box.x, y: box.y}
+}
+"""
+
+
+class TestLazy:
+
+    def test_shows_text_until_clicked(self, page):
+        editor = MarkdownEditor(value="# Title\n\nBody", lazy=True)
+        serve_component(page, editor)
+
+        lazy = page.locator('.pnmde-lazy')
+        expect(lazy).to_have_text("# Title\n\nBody")
+        expect(page.locator(EDITOR)).to_have_count(0)
+
+        lazy.click()
+        expect(page.locator(EDITOR)).to_have_count(1)
+        expect(page.locator('.pnmde-lazy')).to_have_count(0)
+        expect(page.locator('.CodeMirror-focused')).to_have_count(1)
+        page.keyboard.press("ControlOrMeta+End")
+        page.keyboard.type("!")
+        wait_until(lambda: editor.value == "# Title\n\nBody!", page)
+
+    def test_follows_value_and_placeholder(self, page):
+        editor = MarkdownEditor(lazy=True, placeholder="Write something")
+        serve_component(page, editor)
+
+        lazy = page.locator('.pnmde-lazy')
+        expect(lazy).to_have_class(re.compile('pnmde-lazy-empty'))
+        assert 'Write something' in page.locator('.pnmde-lazy-text').evaluate(
+            "el => getComputedStyle(el, '::after').content"
+        )
+
+        editor.value = "From Python"
+        expect(lazy).to_have_text("From Python")
+        expect(page.locator(EDITOR)).to_have_count(0)
+
+    def test_focus_creates_the_editor(self, page):
+        editor = MarkdownEditor(value="text", lazy=True)
+        serve_component(page, editor)
+        expect(page.locator('.pnmde-lazy')).to_be_visible()
+
+        editor.focus()
+        expect(page.locator('.CodeMirror-focused')).to_have_count(1)
+        wait_until(lambda: editor.focused, page)
+
+    def test_tab_creates_the_editor(self, page):
+        editor = MarkdownEditor(value="text", lazy=True)
+        serve_component(page, editor)
+        expect(page.locator('.pnmde-lazy')).to_be_visible()
+
+        page.locator('.pnmde-lazy').focus()
+        expect(page.locator('.CodeMirror-focused')).to_have_count(1)
+
+    def test_text_does_not_move_when_activated(self, page):
+        editor = MarkdownEditor(value="first line", lazy=True, compact=True, width=400)
+        serve_component(page, editor)
+
+        before = page.locator('.pnmde-lazy-text').evaluate(TEXT_BOX)
+        page.locator('.pnmde-lazy').click()
+        expect(page.locator(EDITOR)).to_be_visible()
+        after = page.locator('.CodeMirror-line').first.evaluate(TEXT_BOX)
+        assert abs(before['x'] - after['x']) <= 1.5
+        assert abs(before['y'] - after['y']) <= 1.5

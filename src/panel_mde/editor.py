@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import typing as t
+from dataclasses import dataclass
 from functools import partial
 from inspect import iscoroutinefunction
 
@@ -58,6 +59,53 @@ DEFAULT_TOOLBAR: list[str] = [
 _SEPARATORS = ("|", "separator")
 
 
+class Shortcuts(param.Dict):
+    """Key bindings: a dict mapping a key to the name it is bound to."""
+
+    def _validate(self, val):
+        super()._validate(val)
+        if val is None:
+            return
+        invalid = {
+            key: name for key, name in val.items()
+            if not (isinstance(key, str) and key and isinstance(name, str) and name)
+        }
+        if invalid:
+            raise ValueError(
+                f"Shortcuts parameter {self.name!r} maps keys to names, both "
+                f"non-empty strings, e.g. {{'Mod-Enter': 'submit'}}; got {invalid!r}."
+            )
+
+
+@dataclass(frozen=True)
+class KeyEvent:
+    """A key binding declared in `MarkdownEditor.shortcuts` was pressed."""
+
+    #: The name the key is bound to, e.g. ``"submit"``.
+    name: str
+    #: The key as declared, e.g. ``"Mod-Enter"``.
+    key: str
+    #: The markdown source at the time the key was pressed.
+    value: str
+    #: Zero-based line and column of the caret.
+    line: int
+    ch: int
+
+
+@dataclass(frozen=True)
+class SlashEvent:
+    """A ``/`` was typed at the start of an empty line."""
+
+    #: Zero-based line and column of the caret, just after the ``/``.
+    line: int
+    ch: int
+    #: The caret's position in pixels, relative to the top-left corner of the
+    #: editor component: its left edge, top and bottom.
+    left: float
+    top: float
+    bottom: float
+
+
 class Toolbar(param.ClassSelector):
     """A toolbar specification: ``True``, ``False`` or a list of action names."""
 
@@ -110,14 +158,31 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
     autofocus = param.Boolean(default=False, doc="""
         Whether to focus the editor on initial render.""")
 
+    compact = param.Boolean(default=False, doc="""
+        Whether to render a compact editor for short inputs such as comments:
+        no toolbar unless `toolbar` is an explicit list of actions, no preview
+        pane, a body font instead of a monospace one, and a height that grows
+        with the content between `min_rows` and `max_rows`.""")
+
     disabled = param.Boolean(default=False, doc="""
         Whether the editor is read-only.""")
+
+    focused = param.Boolean(default=False, readonly=True, doc="""
+        Whether the editor currently has keyboard focus. Set by the browser;
+        use `focus()` and `blur()` to change it.""")
 
     indent_with_tabs = param.Boolean(default=False, doc="""
         Whether indentation inserts a tab character rather than spaces.""")
 
     line_numbers = param.Boolean(default=False, doc="""
         Whether to display line numbers in the gutter.""")
+
+    lazy = param.Boolean(default=False, doc="""
+        Whether to defer creating the editor until it is first clicked or
+        focused. Until then the component shows the markdown source as plain
+        text in the same box, font and spacing, which is far cheaper to
+        render when a page holds many editors. The toolbar and status bar
+        appear once the editor is created.""")
 
     line_wrapping = param.Boolean(default=True, doc="""
         Whether long lines wrap instead of scrolling horizontally.""")
@@ -127,6 +192,13 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
         editor. Each file is sent to the server in a single websocket message,
         so this has to stay below the server's `--websocket-max-message-size`
         (20MB by default). `None` disables the check.""")
+
+    max_rows = param.Integer(default=10, bounds=(1, None), allow_None=True, doc="""
+        In `compact` mode, the number of lines the editor grows to before it
+        scrolls. `None` lets it grow without limit.""")
+
+    min_rows = param.Integer(default=1, bounds=(1, None), doc="""
+        In `compact` mode, the number of lines the editor shows when empty.""")
 
     on_keyup = param.Boolean(default=True, doc="""
         Whether to update the value on every keystroke or only when the editor
@@ -149,6 +221,23 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
         `preview` is enabled; assign a `Markdown` pane to control how the
         preview is rendered.""")
 
+    shortcuts = Shortcuts(default={}, doc="""
+        Extra key bindings, mapping a key to a name, e.g.
+        `{"Mod-Enter": "submit", "Escape": "exit", "Shift-Enter": "run"}`.
+        A bound key no longer does what it does by default (Shift-Enter no
+        longer inserts a newline, Escape no longer leaves fullscreen);
+        instead it commits `value` and calls the callbacks registered with
+        `on_key(name, callback)`. Keys use CodeMirror's names (`Enter`,
+        `Esc`, `Up`, `Ctrl-S`, `Shift-Alt-K`); `Mod` stands for Cmd on macOS
+        and Ctrl elsewhere, and DOM names such as `Escape` and `ArrowUp`
+        are accepted too.""")
+
+    slash_menu = param.Boolean(default=False, doc="""
+        Whether typing `/` at the start of an empty line calls the callbacks
+        registered with `on_slash`, with the caret position, so the
+        application can open a block menu there. The `/` is inserted as
+        usual.""")
+
     spellcheck = param.Boolean(default=True, doc="""
         Whether to enable the browser's native spell checker. EasyMDE's own
         spell checker is never enabled because it downloads dictionaries from
@@ -160,9 +249,18 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
     tab_size = param.Integer(default=2, bounds=(1, None), doc="""
         Number of spaces a single indent level corresponds to.""")
 
+    theme = param.Selector(default="auto", objects=["auto", "light", "dark"], doc="""
+        The color scheme. `'auto'` follows the surrounding design: the
+        panel-material-ui theme when the editor sits inside one (its palette,
+        divider, primary color, font and corner radius), Panel's design
+        variables otherwise, and switches to dark styling when the resolved
+        text color is light. `'light'` and `'dark'` force a built-in palette
+        while still taking the primary color from the design.""")
+
     toolbar = Toolbar(default=True, doc="""
-        The formatting toolbar. `True` renders the default toolbar, `False`
-        hides it, and a list of action names renders exactly those actions.
+        The formatting toolbar. `True` renders the default toolbar (none in
+        `compact` mode), `False` hides it, and a list of action names renders
+        exactly those actions.
         See `panel_mde.TOOLBAR_ACTIONS` for the available actions and use
         `'|'` to insert a separator.""")
 
@@ -207,7 +305,55 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
             params["value"] = value
         if "value" in params and "value_input" not in params:
             params["value_input"] = params["value"]
+        self._key_callbacks: dict[str, list[t.Callable[[KeyEvent], t.Any]]] = {}
+        self._slash_callbacks: list[t.Callable[[SlashEvent], t.Any]] = []
         super().__init__(**params)
+
+    @param.depends("compact", watch=True)
+    def _resend_toolbar(self):
+        # The default toolbar depends on `compact`; re-sending `toolbar`
+        # resolves it again in _process_param_change.
+        self.param.trigger("toolbar")
+
+    def on_key(self, name: str, callback: t.Callable[[KeyEvent], t.Any] | None = None) -> t.Any:
+        """
+        Register a callback for a key binding declared in `shortcuts`.
+
+        Arguments
+        ---------
+        name: str
+            The name the key is bound to in `shortcuts`, e.g. ``"submit"``.
+        callback: callable
+            Called with a `KeyEvent`; may be a coroutine function. `value`
+            is already up to date when it runs. Omit it to use `on_key` as
+            a decorator: ``@editor.on_key("submit")``.
+
+        Returns
+        -------
+        The callback, or a decorator registering one when it is omitted.
+        """
+        if callback is None:
+            return partial(self.on_key, name)
+        self._key_callbacks.setdefault(name, []).append(callback)
+        return callback
+
+    def on_slash(self, callback: t.Callable[[SlashEvent], t.Any]) -> t.Callable[[SlashEvent], t.Any]:
+        """
+        Register a callback for a `/` typed at the start of an empty line.
+
+        Only fires while `slash_menu` is enabled. The callback receives a
+        `SlashEvent` with the caret position and may be a coroutine function.
+        """
+        self._slash_callbacks.append(callback)
+        return callback
+
+    def focus(self) -> None:
+        """Move keyboard focus into the editor, creating it first if `lazy`."""
+        self._send_msg({"kind": "focus"})
+
+    def blur(self) -> None:
+        """Remove keyboard focus from the editor."""
+        self._send_msg({"kind": "blur"})
 
     @param.depends("preview", watch=True, on_init=True)
     def _setup_preview(self):
@@ -233,8 +379,38 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
         if isinstance(self.preview_pane, Markdown):
             self.preview_pane.object = self.value if self.preview else ""
 
+    def _dispatch(self, callbacks: list[t.Callable], event: t.Any) -> None:
+        for callback in list(callbacks):
+            state.execute(partial(callback, event))
+
     def _handle_msg(self, data: t.Any) -> None:
-        if not isinstance(data, dict) or data.get("kind") != "upload":
+        if not isinstance(data, dict):
+            return
+        kind = data.get("kind")
+        if kind == "key":
+            name = str(data.get("name") or "")
+            event = KeyEvent(
+                name=name,
+                key=str(data.get("key") or ""),
+                value=str(data.get("value") or ""),
+                line=int(data.get("line") or 0),
+                ch=int(data.get("ch") or 0),
+            )
+            self._dispatch(self._key_callbacks.get(name, []), event)
+            return
+        elif kind == "slash":
+            if not self.slash_menu:
+                return
+            event = SlashEvent(
+                line=int(data.get("line") or 0),
+                ch=int(data.get("ch") or 0),
+                left=float(data.get("left") or 0),
+                top=float(data.get("top") or 0),
+                bottom=float(data.get("bottom") or 0),
+            )
+            self._dispatch(self._slash_callbacks, event)
+            return
+        elif kind != "upload":
             return
         uid = str(data.get("id") or "")
         name = str(data.get("name") or "file")
@@ -294,8 +470,8 @@ class MarkdownEditor(MDEditorComponent, WidgetBase):
         # Resolve the True shorthand here so the frontend only ever receives
         # an explicit list of actions or False.
         if params.get("toolbar") is True:
-            params["toolbar"] = list(DEFAULT_TOOLBAR)
+            params["toolbar"] = False if self.compact else list(DEFAULT_TOOLBAR)
         return super()._process_param_change(params)
 
 
-__all__ = ["DEFAULT_TOOLBAR", "TOOLBAR_ACTIONS", "MarkdownEditor", "UploadedFile"]
+__all__ = ["DEFAULT_TOOLBAR", "TOOLBAR_ACTIONS", "KeyEvent", "MarkdownEditor", "SlashEvent", "UploadedFile"]

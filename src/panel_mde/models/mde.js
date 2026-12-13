@@ -209,6 +209,72 @@ function apply_value(cm, next) {
   cm.scrollTo(scroll.left, scroll.top)
 }
 
+const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || "")
+
+const MODIFIERS = {
+  mod: IS_MAC ? "Cmd" : "Ctrl", cmd: "Cmd", meta: "Cmd", command: "Cmd",
+  ctrl: "Ctrl", control: "Ctrl", alt: "Alt", option: "Alt", shift: "Shift",
+}
+
+const DOM_KEYS = {
+  Escape: "Esc", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left",
+  ArrowRight: "Right", Return: "Enter", " ": "Space", Spacebar: "Space",
+}
+
+// Translate a key declared in `shortcuts` into CodeMirror 5's notation. CM5
+// looks multi-modifier keys up in a fixed Shift-Cmd-Ctrl-Alt order and has no
+// `Mod`, so both are resolved here rather than with CodeMirror.normalizeKeyMap,
+// which EasyMDE does not expose.
+function cm_key(spec) {
+  const parts = String(spec).split(/-(?!$)/)
+  let key = parts.pop()
+  const mods = new Set(parts.map((mod) => MODIFIERS[mod.toLowerCase()] ?? mod))
+  key = DOM_KEYS[key] ?? (key.length === 1 ? key.toUpperCase() : key)
+  const ordered = ["Shift", "Cmd", "Ctrl", "Alt"].filter((mod) => mods.has(mod))
+  return [...ordered, key].join("-")
+}
+
+// Relative luminance (0-1) of a computed CSS color, which browsers report as
+// rgb()/rgba() or, for color-mix() and friends, as color(srgb r g b).
+function luminance(color) {
+  const values = String(color).match(/[\d.]+/g)
+  if (values == null || values.length < 3) {
+    return null
+  }
+  const scale = color.startsWith("color(") ? 1 : 255
+  const [r, g, b] = values.slice(0, 3).map((value) => Number(value) / scale)
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+// One observer for every editor on the page: panel-material-ui and Panel's
+// templates switch light/dark by rewriting stylesheets in <head> or toggling
+// attributes on <html>/<body>, and each editor re-reads its resolved text
+// color at most once per frame afterwards.
+const theme_watchers = new Set()
+let theme_observer = null
+let theme_frame = null
+
+function watch_theme(callback) {
+  theme_watchers.add(callback)
+  if (theme_observer == null && typeof MutationObserver !== "undefined" && document.head != null) {
+    theme_observer = new MutationObserver(() => {
+      if (theme_frame == null) {
+        theme_frame = requestAnimationFrame(() => {
+          theme_frame = null
+          theme_watchers.forEach((watcher) => watcher())
+        })
+      }
+    })
+    theme_observer.observe(document.head, {childList: true, subtree: true, characterData: true})
+    for (const el of [document.documentElement, document.body]) {
+      if (el != null) {
+        theme_observer.observe(el, {attributes: true, attributeFilter: ["class", "style", "data-theme", "data-bs-theme"]})
+      }
+    }
+  }
+  return () => theme_watchers.delete(callback)
+}
+
 export function render({model, el, view}) {
   // `el` is the container Panel sizes from height/sizing_mode. It is a plain
   // block by default, so a tall document would overflow it instead of
@@ -236,6 +302,25 @@ export function render({model, el, view}) {
 
   root.append(editor_wrap, splitter, preview_wrap)
 
+  // Stands in for the editor until it is first used when `lazy` is set: the
+  // source as plain text in the same box, which costs one element instead
+  // of a CodeMirror instance with its measuring and event plumbing.
+  const lazy_view = document.createElement("div")
+  lazy_view.className = "pnmde-lazy"
+  lazy_view.tabIndex = 0
+  lazy_view.setAttribute("role", "textbox")
+  lazy_view.setAttribute("aria-multiline", "true")
+  const lazy_text = document.createElement("div")
+  lazy_text.className = "pnmde-lazy-text"
+  lazy_view.append(lazy_text)
+  lazy_view.addEventListener("mousedown", (event) => {
+    if (event.button === 0) {
+      event.preventDefault()
+      activate({left: event.clientX, top: event.clientY})
+    }
+  })
+  lazy_view.addEventListener("focus", () => activate(null))
+
   // The editor needs an intrinsic height unless the layout gives it one,
   // otherwise CodeMirror collapses; when Panel does size the component, let
   // it shrink freely instead of fighting the fixed height.
@@ -245,6 +330,8 @@ export function render({model, el, view}) {
   }
 
   let editor = null
+  let activated = !model.lazy || model.autofocus
+  let shortcut_map = null
   // Set while a Python -> editor write is being applied, so the resulting
   // CodeMirror change event does not echo the value straight back.
   let applying = false
@@ -394,7 +481,82 @@ export function render({model, el, view}) {
     return model._upload_enabled ? ["upload-image", ...items] : items
   }
 
+  function render_lazy() {
+    lazy_text.textContent = model.value
+    lazy_text.dataset.placeholder = model.placeholder
+    lazy_view.setAttribute("aria-label", model.placeholder || "Markdown editor")
+    lazy_view.classList.toggle("pnmde-lazy-empty", !model.value)
+  }
+
+  // Create the editor in place of the lazy view, put the caret where the
+  // user clicked and focus it, all within the same event so that mobile
+  // browsers still open the keyboard.
+  function activate(point) {
+    if (editor != null) {
+      return
+    }
+    activated = true
+    create()
+    const cm = editor.codemirror
+    cm.refresh()
+    if (point != null) {
+      cm.setCursor(cm.coordsChar(point, "window"))
+    }
+    cm.focus()
+  }
+
+  function set_focused(focused) {
+    if (model.focused !== focused) {
+      model.focused = focused
+    }
+  }
+
+  function fire_key(spec, name) {
+    commit(true)
+    const cursor = editor.codemirror.getCursor()
+    model.send_msg({kind: "key", name, key: spec, value: editor.value(), line: cursor.line, ch: cursor.ch})
+  }
+
+  // Maps added with addKeyMap take precedence over EasyMDE's extraKeys and
+  // CodeMirror's default keymap, so a declared key replaces its default.
+  function bind_shortcuts() {
+    const cm = editor?.codemirror
+    if (cm == null) {
+      return
+    }
+    if (shortcut_map != null) {
+      cm.removeKeyMap(shortcut_map)
+    }
+    shortcut_map = {}
+    for (const [spec, name] of Object.entries(model.shortcuts || {})) {
+      shortcut_map[cm_key(spec)] = () => fire_key(spec, name)
+    }
+    cm.addKeyMap(shortcut_map)
+  }
+
+  function on_input(cm, change) {
+    if (!model.slash_menu || change.text.length !== 1 || change.text[0] !== "/") {
+      return
+    }
+    const pos = cm.getCursor()
+    if (cm.getLine(pos.line).trim() !== "/") {
+      return
+    }
+    const caret = cm.cursorCoords(pos, "window")
+    const box = root.getBoundingClientRect()
+    model.send_msg({
+      kind: "slash", line: pos.line, ch: pos.ch,
+      left: caret.left - box.left, top: caret.top - box.top, bottom: caret.bottom - box.top,
+    })
+  }
+
   function create() {
+    root.classList.toggle("pnmde-no-toolbar", !(Array.isArray(model.toolbar) && model.toolbar.length))
+    if (!activated) {
+      render_lazy()
+      editor_wrap.replaceChildren(lazy_view)
+      return
+    }
     const textarea = document.createElement("textarea")
     editor_wrap.replaceChildren(textarea)
 
@@ -444,24 +606,33 @@ export function render({model, el, view}) {
       }, true)
     }
     cm.on("change", () => commit(false))
-    cm.on("blur", () => commit(true))
+    cm.on("blur", () => { commit(true); set_focused(false) })
+    cm.on("focus", () => set_focused(true))
+    cm.on("inputRead", on_input)
     // Matches panel.widgets.TextEditor: Ctrl/Cmd+Enter commits `value`
     // without waiting for focus to leave the editor.
     cm.addKeyMap({"Ctrl-Enter": () => commit(true), "Cmd-Enter": () => commit(true)})
+    shortcut_map = null
+    bind_shortcuts()
     sync_disabled()
     refresh()
   }
 
   function destroy() {
     if (editor == null) {
+      editor_wrap.replaceChildren()
       return
     }
     for (const id of [...uploads.keys()]) {
       clear_upload(id)
     }
+    const had_focus = editor.codemirror.hasFocus()
     editor.toTextArea()
     editor = null
     editor_wrap.replaceChildren()
+    if (had_focus) {
+      set_focused(false)
+    }
   }
 
   function rebuild() {
@@ -470,6 +641,7 @@ export function render({model, el, view}) {
   }
 
   function refresh() {
+    sync_theme()
     if (editor == null) {
       return
     }
@@ -482,6 +654,31 @@ export function render({model, el, view}) {
         editor.codemirror.focus()
       }
     })
+  }
+
+  // `auto` reads the text color the design resolves to and switches to the
+  // dark rules (color-scheme, syntax colors) when it is light. Every color
+  // itself comes from CSS variables, so this only decides the few things a
+  // variable cannot express.
+  function sync_theme() {
+    const theme = model.theme
+    root.classList.toggle("pnmde-theme-light", theme === "light")
+    root.classList.toggle("pnmde-theme-dark", theme === "dark")
+    let dark = theme === "dark"
+    if (theme === "auto") {
+      const level = root.isConnected ? luminance(getComputedStyle(root).color) : null
+      dark = level != null && level > 0.5
+    }
+    root.classList.toggle("pnmde-dark", dark)
+  }
+
+  function sync_layout() {
+    root.classList.toggle("pnmde-compact", model.compact)
+    root.style.setProperty("--pnmde-min-rows", `${model.min_rows}`)
+    root.style.setProperty(
+      "--pnmde-max-height",
+      model.max_rows == null ? "none" : `calc(${model.max_rows} * var(--pnmde-line-height) + 8px)`,
+    )
   }
 
   function sync_disabled() {
@@ -539,7 +736,7 @@ export function render({model, el, view}) {
   })
 
   function sync_preview() {
-    root.classList.toggle("pnmde-has-preview", model.preview)
+    root.classList.toggle("pnmde-has-preview", model.preview && !model.compact)
     root.classList.toggle("pnmde-preview-bottom", model.preview_location === "bottom")
     splitter.setAttribute("aria-orientation", model.preview_location === "bottom" ? "horizontal" : "vertical")
     // Resolve the child even while the preview is hidden: get_child is what
@@ -555,11 +752,17 @@ export function render({model, el, view}) {
   }
 
   set_split(split)
+  sync_layout()
+  sync_theme()
   create()
   sync_preview()
+  const unwatch_theme = watch_theme(sync_theme)
 
   model.on("value", () => {
-    if (editor == null || editor.value() === model.value) {
+    if (editor == null) {
+      render_lazy()
+      return
+    } else if (editor.value() === model.value) {
       return
     }
     applying = true
@@ -586,9 +789,27 @@ export function render({model, el, view}) {
   model.on("indent_with_tabs", () => editor?.codemirror.setOption("indentWithTabs", model.indent_with_tabs))
   model.on("unordered_list_style", () => { if (editor != null) { editor.options.unorderedListStyle = model.unordered_list_style } })
 
+  model.on("theme", sync_theme)
+  model.on("shortcuts", bind_shortcuts)
+  model.on(["compact", "min_rows", "max_rows"], () => { sync_layout(); sync_preview() })
+  model.on("lazy", () => {
+    if (!model.lazy && editor == null) {
+      activated = true
+      create()
+    }
+  })
+
   model.on("msg:custom", (msg) => {
     if (msg == null) {
       return
+    } else if (msg.kind === "focus") {
+      if (editor == null) {
+        activate(null)
+      } else {
+        editor.codemirror.focus()
+      }
+    } else if (msg.kind === "blur") {
+      editor?.codemirror.getInputField().blur()
     } else if (msg.kind === "uploaded") {
       insert_upload(msg.id, msg.text)
     } else if (msg.kind === "upload_failed") {
@@ -602,7 +823,7 @@ export function render({model, el, view}) {
   model.on("after_render", refresh)
   model.on("after_layout", refresh)
   model.on("resize", refresh)
-  model.on("remove", destroy)
+  model.on("remove", () => { unwatch_theme(); destroy() })
 
   return root
 }

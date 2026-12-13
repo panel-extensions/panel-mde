@@ -4,7 +4,7 @@ import re
 import pytest
 from panel.pane import Markdown
 
-from panel_mde import DEFAULT_TOOLBAR, TOOLBAR_ACTIONS, MarkdownEditor, UploadedFile
+from panel_mde import DEFAULT_TOOLBAR, TOOLBAR_ACTIONS, KeyEvent, MarkdownEditor, SlashEvent, UploadedFile
 from panel_mde.base import EASYMDE_VERSION, MODELS_PATH
 from panel_mde.upload import accepts, format_upload, guess_mime_type, is_snippet
 
@@ -373,6 +373,184 @@ class TestUpload:
             await asyncio.sleep(0)
 
         assert sent == [{"kind": "uploaded", "id": "u1", "text": "![photo.png](/media/photo.png)"}]
+
+
+class TestTheme:
+
+    def test_default_is_auto(self):
+        assert MarkdownEditor().theme == "auto"
+
+    @pytest.mark.parametrize("theme", ["auto", "light", "dark"])
+    def test_accepts(self, theme):
+        assert MarkdownEditor(theme=theme)._process_param_change({"theme": theme}) == {"theme": theme}
+
+    def test_rejects_unknown(self):
+        with pytest.raises(ValueError):
+            MarkdownEditor(theme="sepia")
+
+    def test_stylesheet_reads_mui_then_panel_variables(self):
+        css = (MODELS_PATH / "mde.css").read_text()
+        for mui, panel in [
+            ("--mui-palette-text-primary", "--panel-on-surface-color"),
+            ("--mui-palette-background-paper", "--panel-surface-color"),
+            ("--mui-palette-divider", "--panel-border-color"),
+            ("--mui-palette-primary-main", "--panel-primary-color"),
+        ]:
+            assert re.search(rf"var\({mui}, var\({panel}", css), (mui, panel)
+        assert "var(--mui-shape-borderRadius" in css
+        assert ".pnmde-theme-dark" in css
+
+
+class TestCompact:
+
+    def test_full_mode_is_the_default(self):
+        editor = MarkdownEditor()
+
+        assert editor.compact is False
+        assert editor._process_param_change({"toolbar": True})["toolbar"] == DEFAULT_TOOLBAR
+
+    def test_no_default_toolbar(self):
+        editor = MarkdownEditor(compact=True)
+
+        assert editor._process_param_change({"toolbar": True})["toolbar"] is False
+
+    def test_explicit_toolbar_kept(self):
+        editor = MarkdownEditor(compact=True, toolbar=["bold"])
+
+        assert editor._process_param_change({"toolbar": ["bold"]})["toolbar"] == ["bold"]
+
+    def test_toggling_compact_resends_toolbar(self):
+        editor = MarkdownEditor()
+        events = []
+        editor.param.watch(lambda event: events.append(event.name), "toolbar")
+
+        editor.compact = True
+        assert events == ["toolbar"]
+
+    def test_rows(self):
+        editor = MarkdownEditor(compact=True, min_rows=2, max_rows=None)
+
+        assert (editor.min_rows, editor.max_rows) == (2, None)
+        with pytest.raises(ValueError):
+            MarkdownEditor(min_rows=0)
+
+
+class TestShortcuts:
+
+    def test_default_empty(self):
+        assert MarkdownEditor().shortcuts == {}
+
+    @pytest.mark.parametrize("shortcuts", [{"Mod-Enter": 1}, {"": "submit"}, {"Escape": ""}])
+    def test_validated(self, shortcuts):
+        with pytest.raises(ValueError, match="Mod-Enter"):
+            MarkdownEditor(shortcuts=shortcuts)
+
+    def test_synced(self):
+        shortcuts = {"Mod-Enter": "submit", "Escape": "exit"}
+        editor = MarkdownEditor(shortcuts=shortcuts)
+
+        assert editor._process_param_change({"shortcuts": shortcuts}) == {"shortcuts": shortcuts}
+
+    def test_on_key_dispatches_by_name(self):
+        editor = MarkdownEditor(shortcuts={"Mod-Enter": "submit", "Escape": "exit"})
+        submits, exits = [], []
+        on_submit = submits.append
+        assert editor.on_key("submit", on_submit) is on_submit
+        editor.on_key("exit", exits.append)
+
+        editor._handle_msg({"kind": "key", "name": "submit", "key": "Mod-Enter", "value": "hi", "line": 0, "ch": 2})
+
+        assert submits == [KeyEvent(name="submit", key="Mod-Enter", value="hi", line=0, ch=2)]
+        assert exits == []
+
+    def test_several_callbacks_per_name(self):
+        editor = MarkdownEditor()
+        calls = []
+        editor.on_key("run", lambda event: calls.append(1))
+        editor.on_key("run", lambda event: calls.append(2))
+
+        editor._handle_msg({"kind": "key", "name": "run"})
+
+        assert calls == [1, 2]
+
+    def test_on_key_as_decorator(self):
+        editor = MarkdownEditor()
+        calls = []
+
+        @editor.on_key("submit")
+        def submit(event):
+            calls.append(event.name)
+
+        editor._handle_msg({"kind": "key", "name": "submit"})
+
+        assert calls == ["submit"]
+        assert callable(submit)
+
+    def test_unknown_name_is_ignored(self):
+        MarkdownEditor()._handle_msg({"kind": "key", "name": "nothing"})
+
+    async def test_coroutine_callback(self):
+        editor = MarkdownEditor()
+        events = []
+
+        async def callback(event):
+            events.append(event)
+
+        editor.on_key("submit", callback)
+        editor._handle_msg({"kind": "key", "name": "submit", "value": "x"})
+        for _ in range(5):
+            await asyncio.sleep(0.01)
+
+        assert [event.value for event in events] == ["x"]
+
+
+class TestSlash:
+
+    MSG = {"kind": "slash", "line": 3, "ch": 1, "left": 12.5, "top": 40, "bottom": 58}
+
+    def test_ignored_unless_enabled(self):
+        editor = MarkdownEditor()
+        events = []
+        editor.on_slash(events.append)
+
+        editor._handle_msg(self.MSG)
+
+        assert events == []
+
+    def test_reports_caret(self):
+        editor = MarkdownEditor(slash_menu=True)
+        events = []
+        editor.on_slash(events.append)
+
+        editor._handle_msg(self.MSG)
+
+        assert events == [SlashEvent(line=3, ch=1, left=12.5, top=40.0, bottom=58.0)]
+
+
+class TestFocus:
+
+    def test_focus_and_blur_send_messages(self, sent):
+        editor = MarkdownEditor()
+        editor.focus()
+        editor.blur()
+
+        assert sent == [{"kind": "focus"}, {"kind": "blur"}]
+
+    def test_focused_is_readonly(self):
+        editor = MarkdownEditor()
+
+        assert editor.focused is False
+        with pytest.raises(TypeError):
+            editor.focused = True
+
+
+class TestLazy:
+
+    def test_default_off(self):
+        assert MarkdownEditor().lazy is False
+
+    def test_synced(self):
+        assert MarkdownEditor(lazy=True)._process_param_change({"lazy": True}) == {"lazy": True}
 
 
 class TestAssets:
