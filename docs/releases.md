@@ -1,6 +1,6 @@
 # Releases
 
-## Version 0.1.0a4
+## Version 0.1.0
 
 This release makes `MarkdownEditor` usable as the one text editor of an
 application, from short comments to long documents:
